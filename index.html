@@ -137,7 +137,7 @@ function render(){if(document.body)document.body.classList.toggle('out',!U);if(!
 function bar(){const e=$('#bar');if(!U||U.role!='gérant'||tab!='n'||!db.products.length||sub!='p'){e.innerHTML='';return}
  const c=calc();e.innerHTML=`<div class="bar"><div><div><small>Ventes</small><br><b>${F(c.caV)}</b></div><button onclick="sub='c';render();scrollTo(0,0)">Clôture →</button></div></div>`}
 /* ---- Supabase ---- */
-const SB={url:'',key:''},LS=localStorage;let CF={url:'',key:''},S=null,ver=0,sT=null,dirty=false,base='';const nds=o=>{const c=Object.assign({},o);delete c.draft;delete c.users;return JSON.stringify(c)};
+const SB={url:'https://ntcnhrnbkvfkksvqwsbb.supabase.co',key:'sb_publishable_Vb51EN8XuayQuRXk2dK67Q_VN2V6J5N'},LS=localStorage;let CF={url:'',key:''},S=null,ver=0,sT=null,dirty=false,base='';const nds=o=>{const c=Object.assign({},o);delete c.draft;delete c.users;return JSON.stringify(c)};
 function cfg(){try{const h=new URLSearchParams(location.hash.slice(1));if(h.get('u')&&h.get('k')){LS.setItem('cfg',JSON.stringify({url:h.get('u').replace(/\/$/,''),key:h.get('k')}));history.replaceState(null,'',location.pathname+location.search)}CF=JSON.parse(LS.getItem('cfg')||'null')||SB}catch(e){CF=SB}return!!(CF.url&&CF.key)}
 const slug=n=>(n.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,''))||'user',mail=n=>slug(n)+'@centrale.app',pw=p=>'cc-'+p;
 async function sb(path,o={}){try{const r=await fetch(CF.url+path,{method:'POST',headers:Object.assign({apikey:CF.key,'Content-Type':'application/json'},o.tok?{Authorization:'Bearer '+o.tok}:{}),body:JSON.stringify(o.b||{})});let j=null;try{j=await r.json()}catch(e){}return{s:r.status,j}}catch(e){return{s:0,j:null}}}
