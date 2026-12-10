@@ -1,0 +1,207 @@
+-- ============================================================
+-- CENTRALE CAISSE : schéma complet Supabase (version à jour)
+-- À coller dans Supabase > SQL Editor > New query > Run.
+-- Peut être relancé sans danger (create or replace / if not exists).
+-- ============================================================
+
+-- 1) Tables --------------------------------------------------
+create table if not exists profiles(
+  id uuid primary key references auth.users(id) on delete cascade,
+  name text not null unique,
+  role text not null,
+  created_at timestamptz default now());
+alter table profiles drop constraint if exists profiles_role_check;
+alter table profiles add constraint profiles_role_check check (role in ('gérant','caissier','serveur'));
+create table if not exists state(
+  id int primary key, data jsonb not null default '{}', version int not null default 0, updated_at timestamptz default now());
+create table if not exists nights(
+  id bigserial primary key, night_date date, ca numeric, marge numeric, offerts numeric,
+  ecart_caisse numeric, ecart_stock numeric, responsable text, evenement text, closed_by text);
+create table if not exists audit_log(
+  id bigserial primary key, t timestamptz default now(), user_name text, action text);
+
+alter table profiles enable row level security;
+alter table state enable row level security;       -- aucun accès direct : uniquement via les fonctions
+alter table nights enable row level security;
+alter table audit_log enable row level security;
+
+-- 2) Droits de lecture ---------------------------------------
+create or replace function is_member() returns boolean language sql security definer stable set search_path=public as
+$$ select exists(select 1 from profiles where id=auth.uid()) $$;
+create or replace function is_admin() returns boolean language sql security definer stable set search_path=public as
+$$ select exists(select 1 from profiles where id=auth.uid() and role='gérant') $$;
+
+drop policy if exists "profils" on profiles;
+create policy "profils" on profiles for select to authenticated using (is_member());
+drop policy if exists "soirees" on nights;
+create policy "soirees" on nights for select to authenticated using (is_admin());
+drop policy if exists "audit" on audit_log;
+create policy "audit" on audit_log for select to authenticated using (is_admin());
+
+-- 3) Comptes ---------------------------------------------------
+create or replace function cc_audit(p_a text) returns void language sql security definer set search_path=public as
+$$ insert into audit_log(user_name,action) select coalesce((select name from profiles where id=auth.uid()),'-'),p_a $$;
+
+create or replace function public_users() returns table(id uuid,name text,role text) language sql security definer stable set search_path=public as
+$$ select id,name,role from profiles order by created_at $$;
+
+create or replace function my_profile() returns json language sql security definer stable set search_path=public as
+$$ select json_build_object('id',id,'name',name,'role',role) from profiles where id=auth.uid() $$;
+
+create or replace function claim_first_admin(p_name text) returns void language plpgsql security definer set search_path=public as $$
+begin
+  if auth.uid() is null then raise exception 'Non connecté'; end if;
+  if exists(select 1 from profiles) then raise exception 'Déjà configuré'; end if;
+  insert into profiles(id,name,role) values(auth.uid(),trim(p_name),'gérant');
+  perform cc_audit('setup');
+end $$;
+
+create or replace function add_profile(p_id uuid,p_name text,p_role text) returns void language plpgsql security definer set search_path=public as $$
+begin
+  if not is_admin() then raise exception 'Réservé au gérant'; end if;
+  if not exists(select 1 from auth.users where id=p_id) then raise exception 'Compte introuvable'; end if;
+  insert into profiles(id,name,role) values(p_id,trim(p_name),case when p_role in ('gérant','caissier') then p_role else 'serveur' end);
+  perform cc_audit('user_add '||p_name);
+end $$;
+
+create or replace function del_profile(p_id uuid) returns void language plpgsql security definer set search_path=public as $$
+begin
+  if not is_admin() then raise exception 'Réservé au gérant'; end if;
+  if p_id=auth.uid() then raise exception 'Impossible de vous supprimer'; end if;
+  delete from auth.users where id=p_id;
+  perform cc_audit('user_del');
+end $$;
+
+create or replace function reset_pin(p_id uuid,p_pw text) returns void language plpgsql security definer set search_path=public as $$
+declare v_name text;
+begin
+  if not is_admin() then raise exception 'Réservé au gérant'; end if;
+  if length(coalesce(p_pw,''))<6 then raise exception 'PIN trop court'; end if;
+  select name into v_name from profiles where id=p_id;
+  if v_name is null then raise exception 'Utilisateur introuvable'; end if;
+  update auth.users set encrypted_password=extensions.crypt(p_pw,extensions.gen_salt('bf',10)),updated_at=now() where id=p_id;
+  if p_id<>auth.uid() then
+    begin delete from auth.sessions where user_id=p_id; exception when others then null; end;
+  end if;
+  perform cc_audit('reset_pin '||v_name);
+end $$;
+
+-- 4) Fusion des commandes et tickets (plusieurs serveurs en même temps) --
+create or replace function cc_union(a jsonb,b jsonb) returns jsonb language sql immutable as $$
+select coalesce(jsonb_agg(x order by coalesce((x->>'t')::bigint,0),coalesce(x->>'id',md5(x::text))),'[]'::jsonb) from (
+  select distinct on (coalesce(s.e->>'id',md5(s.e::text))) s.e as x from (
+    select e,0 as src from jsonb_array_elements(coalesce(a,'[]'::jsonb)) e
+    union all
+    select e,1 from jsonb_array_elements(coalesce(b,'[]'::jsonb)) e) s
+  order by coalesce(s.e->>'id',md5(s.e::text)),
+    (case when s.e->>'st'='paid' then 2 when s.e->>'st'='void' then 1 else 0 end)+(case when s.e->>'void' in ('1','true') then 3 else 0 end) desc, s.src) d $$;
+
+create or replace function cc_merge_draft(cur jsonb,inc jsonb,v_role text) returns jsonb language plpgsql immutable as $$
+declare r jsonb; cm_in jsonb;
+begin
+  r:=case when v_role='gérant' then inc else cur end;
+  cm_in:=coalesce(inc->'cm','[]'::jsonb);
+  if v_role='serveur' then
+    cm_in:=coalesce((select jsonb_agg(e) from jsonb_array_elements(cm_in) e where e->>'st' in ('open','void')),'[]'::jsonb);
+  end if;
+  r:=jsonb_set(r,'{cm}',cc_union(coalesce(cur->'cm','[]'::jsonb),cm_in),true);
+  if v_role='serveur' then
+    r:=jsonb_set(r,'{tk}',coalesce(cur->'tk','[]'::jsonb),true);
+  else
+    r:=jsonb_set(r,'{tk}',cc_union(coalesce(cur->'tk','[]'::jsonb),coalesce(inc->'tk','[]'::jsonb)),true);
+  end if;
+  return r;
+end $$;
+
+-- 5) Lecture et écriture des données, selon le rôle ------------
+create or replace function get_state() returns jsonb language plpgsql security definer stable set search_path=public as $$
+declare r state%rowtype; d jsonb; v_role text; dr jsonb;
+begin
+  select role into v_role from profiles where id=auth.uid();
+  if v_role is null then raise exception 'Non autorisé'; end if;
+  select * into r from state where id=1;
+  if not found then return jsonb_build_object('data','{}'::jsonb,'version',0); end if;
+  d:=r.data; dr:=coalesce(d->'draft','{}'::jsonb);
+  if v_role='caissier' then
+    d:=d-'appro'-'log'-'set';
+    d:=jsonb_set(d,'{nights}',coalesce((select jsonb_agg(n-'tk'-'lines'-'snap'-'exp') from jsonb_array_elements(coalesce(d->'nights','[]'::jsonb)) n),'[]'::jsonb),true);
+    d:=jsonb_set(d,'{products}',coalesce((select jsonb_agg(p-'cost') from jsonb_array_elements(coalesce(d->'products','[]'::jsonb)) p),'[]'::jsonb),true);
+    d:=jsonb_set(d,'{draft}',jsonb_build_object('sid',dr->'sid','cm',coalesce(dr->'cm','[]'::jsonb),'tk',coalesce(dr->'tk','[]'::jsonb)),true);
+  elsif v_role='serveur' then
+    d:=jsonb_build_object('products',coalesce((select jsonb_agg(jsonb_build_object('id',p->'id','name',p->'name','price',p->'price','hh',p->'hh')) from jsonb_array_elements(coalesce(d->'products','[]'::jsonb)) p),'[]'::jsonb),'perm',d->'perm','hh',d->'hh','plan',d->'plan','exc',d->'exc','draft',jsonb_build_object('sid',dr->'sid','cm',coalesce(dr->'cm','[]'::jsonb)));
+  end if;
+  return jsonb_build_object('data',d,'version',r.version);
+end $$;
+
+create or replace function get_draft() returns jsonb language plpgsql security definer stable set search_path=public as $$
+declare v_role text; r state%rowtype; dr jsonb;
+begin
+  select role into v_role from profiles where id=auth.uid();
+  if v_role is null then raise exception 'Non autorisé'; end if;
+  select * into r from state where id=1;
+  if not found then return jsonb_build_object('draft','{}'::jsonb,'version',0); end if;
+  dr:=coalesce(r.data->'draft','{}'::jsonb);
+  if v_role='serveur' then
+    dr:=jsonb_build_object('sid',dr->'sid','cm',coalesce(dr->'cm','[]'::jsonb));
+  elsif v_role='caissier' then
+    dr:=jsonb_build_object('sid',dr->'sid','cm',coalesce(dr->'cm','[]'::jsonb),'tk',coalesce(dr->'tk','[]'::jsonb));
+  end if;
+  return jsonb_build_object('draft',dr,'version',r.version);
+end $$;
+
+create or replace function get_version() returns int language plpgsql security definer stable set search_path=public as $$
+begin
+  if not is_member() then raise exception 'Non autorisé'; end if;
+  return coalesce((select version from state where id=1),0);
+end $$;
+
+create or replace function save_state(p_data jsonb,p_version int) returns jsonb language plpgsql security definer set search_path=public as $$
+declare r state%rowtype; v_role text; v int:=0; cur jsonb:='{}'::jsonb; nw jsonb; had boolean; cd jsonb; inc jsonb; out_dr jsonb;
+begin
+  select role into v_role from profiles where id=auth.uid();
+  if v_role is null then raise exception 'Non autorisé'; end if;
+  select * into r from state where id=1 for update;
+  had:=found;
+  if had then v:=r.version; cur:=r.data; end if;
+  cd:=coalesce(cur->'draft','{}'::jsonb);
+  if v_role='gérant' then
+    if had and p_version is distinct from v then
+      return jsonb_build_object('conflict',true,'data',r.data,'version',v);
+    end if;
+    nw:=p_data-'users';
+    inc:=coalesce(nw->'draft','{}'::jsonb);
+    if (cd->>'sid') is not null and (inc->>'sid')=(cd->>'sid') then
+      nw:=jsonb_set(nw,'{draft}',cc_merge_draft(cd,inc,v_role),true);
+    end if;
+  else
+    inc:=coalesce(p_data->'draft','{}'::jsonb);
+    if (inc->>'sid') is distinct from (cd->>'sid') then
+      return jsonb_build_object('stale',true,'version',v);
+    end if;
+    nw:=jsonb_set(cur,'{draft}',cc_merge_draft(cd,inc,v_role),true);
+  end if;
+  insert into state(id,data,version) values(1,nw,1)
+    on conflict(id) do update set data=excluded.data,version=state.version+1,updated_at=now();
+  if v_role='gérant' then
+    delete from nights where true;
+    insert into nights(night_date,ca,marge,offerts,ecart_caisse,ecart_stock,responsable,evenement,closed_by)
+      select nullif(e->>'date','')::date,(e->>'ca')::numeric,(e->>'marge')::numeric,(e->>'off')::numeric,
+             (e->>'ec')::numeric,(e->>'ecV')::numeric,e->>'srv',e->>'ev',e->>'by'
+      from jsonb_array_elements(coalesce(nw->'nights','[]'::jsonb)) e;
+    if jsonb_array_length(coalesce(nw->'nights','[]'::jsonb))<>jsonb_array_length(coalesce(cur->'nights','[]'::jsonb)) then
+      perform cc_audit('soirées : '||jsonb_array_length(coalesce(cur->'nights','[]'::jsonb))||' -> '||jsonb_array_length(coalesce(nw->'nights','[]'::jsonb)));
+    end if;
+  end if;
+  out_dr:=jsonb_build_object('sid',nw->'draft'->'sid','cm',coalesce(nw->'draft'->'cm','[]'::jsonb));
+  if v_role<>'serveur' then out_dr:=out_dr||jsonb_build_object('tk',coalesce(nw->'draft'->'tk','[]'::jsonb)); end if;
+  return jsonb_build_object('ok',true,'version',(select version from state where id=1),'draft',out_dr);
+end $$;
+
+-- 6) Sécurité des fonctions : rien n'est appelable sans connexion, sauf la liste des noms
+revoke execute on function cc_audit(text), cc_union(jsonb,jsonb), cc_merge_draft(jsonb,jsonb,text) from public, anon, authenticated;
+revoke execute on function add_profile(uuid,text,text), claim_first_admin(text), del_profile(uuid), reset_pin(uuid,text),
+  get_state(), get_draft(), get_version(), is_admin(), is_member(), my_profile(), save_state(jsonb,int) from public, anon;
+grant execute on function add_profile(uuid,text,text), claim_first_admin(text), del_profile(uuid), reset_pin(uuid,text),
+  get_state(), get_draft(), get_version(), is_admin(), is_member(), my_profile(), save_state(jsonb,int) to authenticated;
+revoke execute on function public_users() from public;
+grant execute on function public_users() to anon, authenticated;

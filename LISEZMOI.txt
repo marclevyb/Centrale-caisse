@@ -1,0 +1,70 @@
+CENTRALE CAISSE - DOSSIER D'INSTALLATION
+=========================================
+Contenu du dossier
+  index.html        L'application (un seul fichier, fonctionne sur téléphone et ordinateur)
+  supabase.sql      Toute la base de données (tables, règles de sécurité, fonctions)
+  supabase-sql.txt  Même contenu en .txt, plus facile à ouvrir sur iPhone
+  ai-rapport.ts     Fonction optionnelle pour l'analyse IA du rapport de clôture
+  LISEZMOI.txt      Ce guide
+
+Votre projet actuel (déjà installé)
+  URL    : https://ntcnhrnbkvfkksvqwsbb.supabase.co
+  Clé    : sb_publishable_Vb51EN8XuayQuRXk2dK67Q_VN2V6J5N   (clé publique, faite pour être visible)
+  Pour un NOUVEAU projet Supabase, remplacez ces deux valeurs par celles du nouveau projet.
+
+ÉTAPE 1 - SUPABASE (supabase.com)
+  1. Créez un compte puis un projet (région la plus proche, mot de passe de base à noter).
+  2. Authentication > Sign In / Providers > Email :
+       - activez « Allow new users to sign up » (inscriptions autorisées),
+       - DÉSACTIVEZ « Confirm email »,
+       - Save.
+  3. SQL Editor > New query : collez tout le contenu de supabase-sql.txt, puis Run (« Success »).
+  4. Project Settings > API (ou API Keys) : copiez l'URL du projet et la clé « Publishable ».
+     Ne mettez JAMAIS la clé « secret » ou « service_role » dans l'application.
+
+ÉTAPE 2 - METTRE L'APPLICATION EN LIGNE (GitHub Pages, gratuit)
+  1. github.com : créez un compte, puis « New repository », nom au choix, visibilité Public.
+  2. Add file > Upload files : envoyez index.html. En bas, choisissez
+     « Commit directly to the main branch » (et NON une nouvelle branche), puis Commit changes.
+  3. Settings > Pages : Branch = main, dossier = / (root), Save. Attendez 2 minutes.
+  4. L'adresse officielle apparaît en haut de la page Pages
+     (exemple : https://votre-nom.github.io/nom-du-depot/).
+  Mise à jour plus tard : ouvrez index.html dans le dépôt, supprimez-le (Delete file), puis renvoyez
+  la nouvelle version avec Upload files, toujours sur la branche main.
+
+ÉTAPE 3 - PREMIÈRE CONNEXION
+  1. Dans Safari, ouvrez votre adresse suivie de :
+       #u=URL_SUPABASE&k=CLE_PUBLISHABLE
+     Exemple :
+       https://votre-nom.github.io/nom-du-depot/#u=https://ntcnhrnbkvfkksvqwsbb.supabase.co&k=sb_publishable_Vb51EN8XuayQuRXk2dK67Q_VN2V6J5N
+     (ce lien configure l'application ; envoyez-le par WhatsApp à votre équipe)
+  2. Premier lancement d'un projet vide : créez le compte gérant (nom + PIN de 6 chiffres ou plus).
+     Projet déjà utilisé : choisissez votre nom dans la liste et saisissez votre PIN.
+  3. Ajoutez l'application à l'écran d'accueil (bouton Partager de Safari).
+
+ÉTAPE 4 - RÉGLAGES (onglet Données, côté gérant)
+  - Équipe : ajoutez serveurs/serveuses et caissiers (PIN 6 chiffres conseillés). Lien « PIN » = réinitialiser un PIN.
+  - Permissions : prendre des commandes, encaisser, voir l'historique, annuler.
+  - Planning d'ouverture : jeudi à dimanche par défaut. Hors planning, seuls les gérants peuvent
+    ouvrir une « soirée exceptionnelle » (onglet Soirée, bandeau en haut).
+  - Happy hour, tolérances de caisse et de stock, charges fixes, objectif de CA.
+  - Facturation automatique des écarts de stock : activée par défaut.
+  - Produits : ajoutez-les avec coût, prix, stock et case « Happy hour » si besoin.
+
+ÉTAPE 5 (OPTIONNELLE) - ANALYSE IA DU RAPPORT
+  1. Supabase > Edge Functions > Deploy a new function : nom « ai-rapport », collez ai-rapport.ts,
+     désactivez « Verify JWT ». (Déjà déployée sur le projet actuel.)
+  2. console.anthropic.com : créez une clé API (chaque analyse est facturée sur ce compte).
+  3. Supabase > Edge Functions > Secrets : ajoutez ANTHROPIC_API_KEY avec cette clé.
+  4. Rapport de clôture > « Générer l'analyse IA ».
+
+SÉCURITÉ
+  - Les PIN sont gérés par Supabase. Les droits (serveur / caissier / gérant) sont contrôlés dans la base.
+  - Un serveur ne voit ni coûts, ni stocks, ni ventes ; il ne peut jamais encaisser.
+  - Sauvegarde : onglet Données > Copier la sauvegarde (à envoyer par WhatsApp de temps en temps).
+
+DÉPANNAGE
+  - Erreur 404 : mauvaise adresse ou fichier envoyé sur une autre branche que main.
+  - « Signups not allowed » : activez « Allow new users to sign up » (étape 1.2).
+  - « Serveur injoignable » : vérifiez l'URL, la clé et la connexion internet.
+  - Page non mise à jour : attendez 2 minutes et rechargez ; le fichier doit être sur la branche main.
